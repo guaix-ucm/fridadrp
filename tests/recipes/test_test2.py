@@ -63,3 +63,5 @@ def test_test2(calls):
     ]
     for kwargs in calls.values():
         assert kwargs["logger"] is recipe.logger
+    # the 3D cube is computed without convolution in the spectral direction
+    assert calls["compute_image3d_ifu_from_rss_method1"]["spkernel"] is None

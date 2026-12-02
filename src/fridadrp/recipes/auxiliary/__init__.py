@@ -242,6 +242,7 @@ class Test2Recipe(BaseRecipe):
             naxis2_ifu=FRIDA_NAXIS2_IFU,
             nslices=FRIDA_NSLICES,
             noversampling_slice_width=FRIDA_OVERSAMPLING_SLICE_WIDTH,
+            spkernel=None,  # no convolution in the spectral direction
             logger=self.logger,
         )
         # TODO: rethink what information to store in this header

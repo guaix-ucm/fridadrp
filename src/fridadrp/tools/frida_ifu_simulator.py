@@ -87,6 +87,15 @@ def main(args=None):
         default=1.0,
     )
     parser.add_argument(
+        "--spkernel",
+        help="Convolution kernel in the spectral direction applied when computing the 3D data cube "
+        "from the 2D RSS image (method 1); it must have an odd number of elements and it is normalized "
+        "to unit sum (e.g. 0.25 0.50 0.25); default 1 (no convolution)",
+        type=float,
+        nargs="+",
+        default=[1.0],
+    )
+    parser.add_argument(
         "--bitpix_detector",
         help="BITPIX value for the detector output FITS file",
         type=int,
@@ -233,6 +242,25 @@ def main(args=None):
     if spectral_blurring_pixel.value < 0:
         raise ValueError(f"Invalid {spectral_blurring_pixel=}")
 
+    # convolution kernel in the spectral direction (method 1):
+    # - odd number of elements: numina convolves with mode="same", and an even-length
+    #   kernel would shift the spectra by half a pixel along the wavelength axis
+    # - non-negative values: a blurring kernel with negative weights can produce negative fluxes
+    # - unit sum: the convolution does not normalize the kernel, so the total flux would be
+    #   scaled by the sum of the kernel
+    spkernel = np.array(args.spkernel, dtype=float)
+    if spkernel.size % 2 == 0:
+        raise ValueError(f"Unexpected {spkernel=} (the number of elements must be odd)")
+    if np.any(spkernel < 0):
+        raise ValueError(f"Unexpected {spkernel=} (negative values are not allowed)")
+    spkernel_sum = np.sum(spkernel)
+    if spkernel_sum <= 0:
+        raise ValueError(f"Unexpected {spkernel=} (the sum must be > 0)")
+    if not np.isclose(spkernel_sum, 1.0):
+        logger.warning(f"Normalizing {spkernel=} to unit sum (sum={spkernel_sum})")
+        spkernel = spkernel / spkernel_sum
+    spkernel = spkernel.reshape(1, -1)  # shape (1, N) required by numina
+
     prefix_intermediate_fits = args.prefix_intermediate_FITS
 
     seed = args.seed
@@ -317,6 +345,7 @@ def main(args=None):
         bias=bias,
         rnoise=rnoise,
         spectral_blurring_pixel=spectral_blurring_pixel,
+        spkernel=spkernel,
         bitpix_detector=args.bitpix_detector,
         faux_dict=faux_dict,
         rng=rng,
