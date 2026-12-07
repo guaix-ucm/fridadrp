@@ -28,15 +28,19 @@ from numina.array.distortion import compute_distortion
 from numina.array.distortion import fmap
 from numina.array.distortion import ncoef_fmap
 from numina.array.distortion import rectify2d
+from numina.instrument.simulation.ifu.compute_image3d_ifu_from_rss_method1 import compute_image3d_ifu_from_rss_method1
 from numina.tools.initialize_script_with_args import NuminaScriptDefinition
 
 from fridadrp.core import FRIDA_NAXIS1_HAWAII
 from fridadrp.core import FRIDA_NAXIS1_HAWAII_FIRST_USEFUL_PIXEL
 from fridadrp.core import FRIDA_NAXIS1_HAWAII_LAST_USEFUL_PIXEL
+from fridadrp.core import FRIDA_NAXIS1_IFU
 from fridadrp.core import FRIDA_NAXIS2_IFU
 from fridadrp.core import FRIDA_NAXIS2_HAWAII
 from fridadrp.core import FRIDA_NSLICES
+from fridadrp.core import FRIDA_OVERSAMPLING_SLICE_WIDTH
 from fridadrp.core import sliceid_from_sliceindex
+from fridadrp.core import sliceindex_from_sliceid
 from fridadrp.core import slicenum_list_from_slice_lists
 from fridadrp.tools.check_plot_limits import check_plot_limits
 from fridadrp.tools.overplot_slice_boundary_polynomials import interactive_image_display
@@ -1164,6 +1168,93 @@ def expand_slice_spectra(slice_spectra):
     return np.repeat(slice_spectra, FRIDA_NAXIS2_IFU.value, axis=0)
 
 
+def compute_cube_from_rectified_image(rectified_image, logger=None):
+    """Compute a 3D data cube from the rectified image
+
+    The slices of the rectified image, stacked in the order of the slice
+    number (detector order), are reordered by slice ID (order of the
+    slices in the IFU), which is the order expected by
+    numina.instrument.simulation.ifu.compute_image3d_ifu_from_rss_method1
+    (the same order of the slices in the IFU-to-detector model). This
+    function is then used to build the data cube, without convolution in
+    the spectral direction.
+
+    Parameters
+    ----------
+    rectified_image : numpy.ndarray
+        Rectified image, as returned by rectify_slices, with shape
+        (FRIDA_NAXIS2_IFU * FRIDA_NSLICES, FRIDA_NAXIS1_HAWAII).
+    logger : logging.Logger or None, optional
+        Logger passed to compute_image3d_ifu_from_rss_method1. If None,
+        the default logger of that function is used.
+
+    Returns
+    -------
+    image3d : numpy.ndarray
+        Data cube with shape (FRIDA_NAXIS1_HAWAII, FRIDA_NAXIS2_IFU,
+        FRIDA_NAXIS1_IFU), i.e., (spectral pixel, position along the
+        slice, position perpendicular to the slices) in numpy order.
+        The slice with ID n occupies the columns
+        (n - 1) * FRIDA_OVERSAMPLING_SLICE_WIDTH to
+        n * FRIDA_OVERSAMPLING_SLICE_WIDTH - 1 (0-based) of the last
+        axis, and its flux is divided equally among them, so that the
+        total flux is preserved. The slices not rectified are NaN.
+
+    Raises
+    ------
+    ValueError
+        If the shape of rectified_image is not the expected one.
+    """
+    nifu = FRIDA_NAXIS2_IFU.value
+    naxis1 = FRIDA_NAXIS1_HAWAII.value
+    rectified_image = np.asarray(rectified_image, dtype=float)
+    if rectified_image.shape != (nifu * FRIDA_NSLICES, naxis1):
+        raise ValueError(
+            f"Unexpected shape of rectified_image: {rectified_image.shape}. "
+            f"Expected value is {(nifu * FRIDA_NSLICES, naxis1)}."
+        )
+
+    # Reorder the slices from slice number (detector) order to slice ID (IFU) order:
+    # the block k (0-based) of the reordered image is the slice with ID k + 1
+    slice_index = sliceindex_from_sliceid(np.arange(1, FRIDA_NSLICES + 1))
+    rss_sliceid_order = rectified_image.reshape(FRIDA_NSLICES, nifu, naxis1)[slice_index].reshape(-1, naxis1)
+
+    return compute_image3d_ifu_from_rss_method1(
+        image2d_rss_method1=rss_sliceid_order,
+        naxis1_detector=FRIDA_NAXIS1_HAWAII,
+        naxis1_ifu=FRIDA_NAXIS1_IFU,
+        naxis2_ifu=FRIDA_NAXIS2_IFU,
+        nslices=FRIDA_NSLICES,
+        noversampling_slice_width=FRIDA_OVERSAMPLING_SLICE_WIDTH,
+        spkernel=None,  # no convolution in the spectral direction
+        logger=logger,
+    )
+
+
+def add_sliceid_keywords(header):
+    """Add the slice ID of each slice number to a FITS header
+
+    The keywords SLCIDnn (nn = slice number, 1-based, two digits) store
+    the slice ID (order of the slices in the IFU) of the block of
+    FRIDA_NAXIS2_IFU rows that occupies the slice number nn in images
+    with the layout of the rectified image (slices stacked along NAXIS2
+    in the order of the slice number). Two COMMENT cards explaining
+    these keywords are also added.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        Header to be updated in place.
+    """
+    for islice in range(FRIDA_NSLICES):
+        header[f"SLCID{islice + 1:02d}"] = (
+            int(sliceid_from_sliceindex(islice)),
+            f"Slice ID of slice number {islice + 1}",
+        )
+    header["COMMENT"] = "SLCIDnn: slice ID of slice number nn. To recompose the IFU, place"
+    header["COMMENT"] = "the slices in increasing order of slice ID (see the CUBE3D extension)."
+
+
 def main(args=None):
 
     parser = argparse.ArgumentParser(
@@ -1293,6 +1384,7 @@ def main(args=None):
     if args.save_intermediate_results:
         hdu = fits.PrimaryHDU(rectified_image.astype(np.float32))
         hdr = hdu.header
+        hdr["INSTRUME"] = ("FRIDA", "Instrument name")
         hdr["KEYCODE"] = ("RECTIFIED_SLICES", "Rectified slices (fmap_from_traces_arc)")
         hdr["IMAGE"] = (Path(args.arc_image).name, "Input arc image")
         hdr["ARCLINES"] = (Path(args.arc_lines).name, "Arc lines file")
@@ -1302,25 +1394,48 @@ def main(args=None):
         hdr["ORDFMAP"] = (args.order_fmap, "Order of the 2D polynomial transformation")
         hdr["RESAMPL"] = (args.resampling, "1: nearest neighbour, 2: flux preserving")
         hdr["NIFU"] = (FRIDA_NAXIS2_IFU.value, "Number of rows per slice")
+        hdr["NSLWIDTH"] = (FRIDA_OVERSAMPLING_SLICE_WIDTH, "Number of pixels across each slice")
         hdr["UUID"] = (str(uuid.uuid4()), "Unique identifier of this run")
         hdr["COMMENT"] = "Slices stacked along NAXIS2 in the order of the slice number:"
         hdr["COMMENT"] = "slice number n occupies the rows (n-1)*NIFU+1 to n*NIFU (1-based)."
         hdr["COMMENT"] = "The rows of the slices not rectified are NaN."
+        add_sliceid_keywords(hdr)
         # Extension with the median spectrum of each slice repeated in all its rows
         hdu_spectra = fits.ImageHDU(expand_slice_spectra(slice_spectra).astype(np.float32), name="MEDSPEC")
         hdr_spectra = hdu_spectra.header
+        hdr_spectra["INSTRUME"] = ("FRIDA", "Instrument name")
         hdr_spectra["FRACROWS"] = (FRACTION_ROWS_SLICE_SPECTRA, "Fraction of central rows employed")
         hdr_spectra["NIFU"] = (FRIDA_NAXIS2_IFU.value, "Number of rows per slice")
+        hdr_spectra["NSLWIDTH"] = (FRIDA_OVERSAMPLING_SLICE_WIDTH, "Number of pixels across each slice")
         hdr_spectra["COMMENT"] = "Median spectrum of the central rows of each slice of the"
         hdr_spectra["COMMENT"] = "rectified image (primary HDU), repeated in all the rows of the slice."
+        add_sliceid_keywords(hdr_spectra)
+        # Extension with the rectified image rearranged as a 3D data cube
+        image3d = compute_cube_from_rectified_image(rectified_image, logger=logger)
+        hdu_cube = fits.ImageHDU(image3d.astype(np.float32), name="CUBE3D")
+        hdr_cube = hdu_cube.header
+        hdr_cube["INSTRUME"] = ("FRIDA", "Instrument name")
+        hdr_cube["NIFU"] = (FRIDA_NAXIS2_IFU.value, "Number of pixels along each slice")
+        hdr_cube["NSLWIDTH"] = (FRIDA_OVERSAMPLING_SLICE_WIDTH, "Number of pixels across each slice")
+        hdr_cube["COMMENT"] = "Rectified image (primary HDU) rearranged as a 3D data cube:"
+        hdr_cube["COMMENT"] = "NAXIS1: perpendicular to the slices; slice ID n occupies the"
+        hdr_cube["COMMENT"] = "pixels (n-1)*NSLWIDTH+1 to n*NSLWIDTH (1-based), and its flux"
+        hdr_cube["COMMENT"] = "is divided equally among them."
+        hdr_cube["COMMENT"] = "NAXIS2: along the slices (NIFU pixels)."
+        hdr_cube["COMMENT"] = "NAXIS3: spectral direction, in rectified pixels (no wavelength"
+        hdr_cube["COMMENT"] = "calibration): the same wavelength can fall in slightly different"
+        hdr_cube["COMMENT"] = "pixels in different slices."
+        hdr_cube["COMMENT"] = "The slices not rectified are NaN."
         # Output file name: name of the arc image with the suffix "_rectified1" before ".fits"
         # (appended to the full name if it does not end with ".fits")
         arc_image_name = Path(args.arc_image).name
         if arc_image_name.endswith(".fits"):
             arc_image_name = arc_image_name[: -len(".fits")]
         output_rectified = Path(args.output_dir) / f"{arc_image_name}_rectified1.fits"
-        fits.HDUList([hdu, hdu_spectra]).writeto(output_rectified, overwrite=True)
-        logger.info(f"Rectified arc image and median slice spectra saved to FITS file: {output_rectified}")
+        fits.HDUList([hdu, hdu_spectra, hdu_cube]).writeto(output_rectified, overwrite=True)
+        logger.info(
+            f"Rectified arc image, median slice spectra and 3D data cube saved to FITS file: {output_rectified}"
+        )
 
     # Display goodbye message and save console if recording is enabled
     myscript.goodbye_message_and_save_console()

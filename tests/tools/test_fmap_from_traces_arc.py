@@ -9,6 +9,7 @@
 
 """Tests for fmap_from_traces_arc"""
 
+from astropy.io import fits
 from astropy.table import Table
 from matplotlib.figure import Figure
 import numpy as np
@@ -16,8 +17,13 @@ from numpy.polynomial import Polynomial
 import pytest
 
 from fridadrp.core import FRIDA_NAXIS1_HAWAII
+from fridadrp.core import FRIDA_NAXIS1_IFU
 from fridadrp.core import FRIDA_NAXIS2_IFU
 from fridadrp.core import FRIDA_NSLICES
+from fridadrp.core import FRIDA_OVERSAMPLING_SLICE_WIDTH
+from fridadrp.core import sliceid_from_sliceindex
+from fridadrp.tools.fmap_from_traces_arc import add_sliceid_keywords
+from fridadrp.tools.fmap_from_traces_arc import compute_cube_from_rectified_image
 from fridadrp.tools.fmap_from_traces_arc import compute_fmap_from_traces_arc
 from fridadrp.tools.fmap_from_traces_arc import compute_reference_points
 from fridadrp.tools.fmap_from_traces_arc import expand_slice_spectra
@@ -438,3 +444,52 @@ def test_expand_slice_spectra():
 def test_expand_slice_spectra_invalid_shape():
     with pytest.raises(ValueError, match="shape"):
         expand_slice_spectra(np.zeros((FRIDA_NSLICES, 10)))
+
+
+def test_compute_cube_from_rectified_image_slice_order():
+    """Each slice goes to the columns of its slice ID, with its flux divided among them"""
+    nifu = FRIDA_NAXIS2_IFU.value
+    nwidth = FRIDA_OVERSAMPLING_SLICE_WIDTH
+    rectified = np.zeros((nifu * FRIDA_NSLICES, FRIDA_NAXIS1_HAWAII.value))
+    for islice in range(FRIDA_NSLICES):
+        rectified[islice * nifu : (islice + 1) * nifu, :] = sliceid_from_sliceindex(islice)
+    cube = compute_cube_from_rectified_image(rectified)
+    assert cube.shape == (FRIDA_NAXIS1_HAWAII.value, FRIDA_NAXIS2_IFU.value, FRIDA_NAXIS1_IFU.value)
+    for sliceid in range(1, FRIDA_NSLICES + 1):
+        columns = cube[:, :, (sliceid - 1) * nwidth : sliceid * nwidth]
+        assert np.all(columns == sliceid / nwidth)
+
+
+def test_compute_cube_from_rectified_image_flux_and_nan():
+    """The total flux is preserved, and a slice not rectified is NaN only in its own columns"""
+    nifu = FRIDA_NAXIS2_IFU.value
+    nwidth = FRIDA_OVERSAMPLING_SLICE_WIDTH
+    rng = np.random.default_rng(2468)
+    rectified = rng.uniform(0, 10, size=(nifu * FRIDA_NSLICES, FRIDA_NAXIS1_HAWAII.value))
+    islice_nan = 3
+    rectified[islice_nan * nifu : (islice_nan + 1) * nifu, :] = np.nan
+    cube = compute_cube_from_rectified_image(rectified)
+    np.testing.assert_allclose(np.nansum(cube), np.nansum(rectified))
+    sliceid_nan = sliceid_from_sliceindex(islice_nan)
+    columns_nan = np.arange((sliceid_nan - 1) * nwidth, sliceid_nan * nwidth)
+    assert np.all(np.isnan(cube[:, :, columns_nan]))
+    assert np.all(np.isfinite(np.delete(cube, columns_nan, axis=2)))
+
+
+def test_compute_cube_from_rectified_image_invalid_shape():
+    with pytest.raises(ValueError, match="Unexpected shape of rectified_image"):
+        compute_cube_from_rectified_image(np.zeros((10, 10)))
+
+
+def test_add_sliceid_keywords(tmp_path):
+    """SLCIDnn stores the slice ID of slice number nn and survives a write/read cycle"""
+    hdu = fits.ImageHDU(np.zeros((2, 2), dtype=np.float32), name="MEDSPEC")
+    add_sliceid_keywords(hdu.header)
+    fname = tmp_path / "test.fits"
+    fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(fname)
+    header = fits.getheader(fname, "MEDSPEC")
+    sliceids = [header[f"SLCID{n:02d}"] for n in range(1, FRIDA_NSLICES + 1)]
+    assert sliceids == [int(sliceid_from_sliceindex(islice)) for islice in range(FRIDA_NSLICES)]
+    assert sliceids[:4] == [1, 30, 2, 29]
+    assert sorted(sliceids) == list(range(1, FRIDA_NSLICES + 1))
+    assert any("SLCIDnn" in str(card) for card in header["COMMENT"])
