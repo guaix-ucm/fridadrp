@@ -77,6 +77,7 @@ def main(args=None):
     )
     parser.add_argument("--bias", help="Bias level (ADU)", type=int, default=0)
     parser.add_argument("--rnoise", help="Readout noise standard deviation (ADU)", type=float, default=0)
+    parser.add_argument("--gain", help="Detector gain (electron/ADU)", type=float, default=1.0)
     parser.add_argument(
         "--flatpix2pix", help="Pixel-to-pixel flat field", type=str, default="default", choices=["default", "none"]
     )
@@ -236,6 +237,11 @@ def main(args=None):
         raise ValueError(f"Invalid readout noise value: {rnoise}")
     rnoise *= u.adu
 
+    gain = args.gain
+    if gain <= 0:
+        raise ValueError(f"Invalid gain value: {gain}. It must be > 0")
+    gain *= u.electron / u.adu
+
     flatpix2pix = args.flatpix2pix
 
     spectral_blurring_pixel = args.spectral_blurring_pixel * u.pix
@@ -358,6 +364,7 @@ def main(args=None):
         subtitle=f"scale: {scale}, grating: {grating}",
         plots=plots,
         output_dir=args.output_dir,
+        gain=gain,
     )
 
     datetime_end = datetime.now()
