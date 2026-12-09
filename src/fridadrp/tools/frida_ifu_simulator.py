@@ -111,6 +111,14 @@ def main(args=None):
     parser.add_argument(
         "--stop_after_ifu_3D_method0", help="Stop after computing ifu_3D_method0 image", action="store_true"
     )
+    parser.add_argument(
+        "--expected_ifu_3D",
+        help="Compute the expected (noise-free) ifu_3D image from the scene file: no, yes (in addition to the "
+        "simulated images) or only (without simulating photons)",
+        type=str,
+        default="no",
+        choices=["no", "yes", "only"],
+    )
     parser.add_argument("--plots", help="Plot intermediate results", action="store_true")
     parser.add_argument(
         "--log-level",
@@ -365,6 +373,7 @@ def main(args=None):
         plots=plots,
         output_dir=args.output_dir,
         gain=gain,
+        expected_ifu_3D=args.expected_ifu_3D,
     )
 
     datetime_end = datetime.now()

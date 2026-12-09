@@ -41,3 +41,26 @@ def test_gain_passed_to_ifu_simulator(monkeypatch, tmp_path, extra_args, gain_ex
     args = ["--scene", "scene.yaml", "--grating", "MEDIUM-K", "--scale", "COARSE", "--output_dir", str(tmp_path)]
     run_main(monkeypatch, args + extra_args)
     assert captured["gain"] == gain_expected * u.electron / u.adu
+
+
+@pytest.mark.parametrize("extra_args, expected_ifu_3D", [([], "no"), (["--expected_ifu_3D", "only"], "only")])
+def test_expected_ifu_3D_passed_to_ifu_simulator(monkeypatch, tmp_path, extra_args, expected_ifu_3D):
+    """The computation of the expected (noise-free) data cube is passed to the numina IFU simulator"""
+    captured = {}
+
+    def fake_ifu_simulator(**kwargs):
+        captured.update(kwargs)
+
+    # avoid running the simulation and downloading the auxiliary files
+    monkeypatch.setattr("fridadrp.tools.frida_ifu_simulator.ifu_simulator", fake_ifu_simulator)
+    monkeypatch.setattr("fridadrp.tools.frida_ifu_simulator.define_auxiliary_files", lambda grating, logger=None: {})
+    args = ["--scene", "scene.yaml", "--grating", "MEDIUM-K", "--scale", "COARSE", "--output_dir", str(tmp_path)]
+    run_main(monkeypatch, args + extra_args)
+    assert captured["expected_ifu_3D"] == expected_ifu_3D
+
+
+def test_invalid_expected_ifu_3D(monkeypatch):
+    """Values other than no, yes and only are rejected by the argument parser"""
+    args = ["--scene", "scene.yaml", "--grating", "MEDIUM-K", "--scale", "COARSE", "--expected_ifu_3D", "maybe"]
+    with pytest.raises(SystemExit):
+        run_main(monkeypatch, args)
