@@ -29,7 +29,7 @@ dependencies = [
     "astropy",
     "joblib",
     "matplotlib",
-    "numina >= 0.41.0",
+    "numina >= 0.43.0",
     "numpy >= 2",
     "pooch",
     "rich",
